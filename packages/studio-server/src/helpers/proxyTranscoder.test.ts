@@ -108,7 +108,9 @@ function fail(call: SpawnCall, code = 1, stderr = "boom"): void {
   call.proc.emit("close", code);
 }
 
-const fsPending = () => process.getActiveResourcesInfo().some((kind) => kind.startsWith("FSReq"));
+// A promise file write closes its file with a CloseReq after the write's own FSReq has answered.
+const fsPending = () =>
+  process.getActiveResourcesInfo().some((kind) => kind.startsWith("FSReq") || kind === "CloseReq");
 // Taken before any test fakes the clock, which fakes setImmediate too.
 const ioTurn = globalThis.setImmediate;
 
@@ -1948,6 +1950,24 @@ describe("resolveProxy", () => {
       bytes[200 * 1024] = 2;
       writeFileSync(sourcePath, bytes);
       utimesSync(sourcePath, new Date(pinned.getTime() + 1000), new Date(pinned.getTime() + 1000));
+      const second = await made(env, calls, projectDir, sourcePath);
+
+      expect(second).not.toBe(first);
+      expect(calls).toHaveLength(2);
+    });
+
+    it("makes a new copy for a file of the same size copied over with its modified time kept", async () => {
+      const { spawn, calls } = createSpawnSpy();
+      const env = await loadModule(spawn, FFMPEG_PATH);
+      const projectDir = tmpProject();
+      const sourcePath = join(projectDir, "clip.mov");
+      const pinned = new Date("2026-01-01T00:00:00Z");
+      writeFileSync(sourcePath, "first clip");
+      utimesSync(sourcePath, pinned, pinned);
+      const first = await made(env, calls, projectDir, sourcePath);
+
+      writeFileSync(sourcePath, "other clip");
+      utimesSync(sourcePath, pinned, pinned);
       const second = await made(env, calls, projectDir, sourcePath);
 
       expect(second).not.toBe(first);
