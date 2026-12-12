@@ -434,22 +434,30 @@ jobs:
           - lane: runtime-contract
             once_checks: true
             runtime_contract: true
-          # Engine and CLI run in quarters with Vitest's --shard so each shard stays well under the
-          # 16-minute step deadline without waiting on runtime_contract or once_checks.
-          - lane: engine-cli-1
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+          # Engine and CLI run on separate shard groups so Engine skips CLI-only OpenCV/inspector
+          # setup and every lane lands near the ~7 min render/runtime-contract floor.
+          - lane: engine-1
+            packages: --filter @hyperframes/engine
+            test_shard: 1/2
+            process_tests: true
+          - lane: engine-2
+            packages: --filter @hyperframes/engine
+            test_shard: 2/2
+            process_tests: true
+          - lane: cli-1
+            packages: --filter @hyperframes/cli
             test_shard: 1/4
             process_tests: true
-          - lane: engine-cli-2
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+          - lane: cli-2
+            packages: --filter @hyperframes/cli
             test_shard: 2/4
             process_tests: true
-          - lane: engine-cli-3
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+          - lane: cli-3
+            packages: --filter @hyperframes/cli
             test_shard: 3/4
             process_tests: true
-          - lane: engine-cli-4
-            packages: --filter @hyperframes/engine --filter @hyperframes/cli
+          - lane: cli-4
+            packages: --filter @hyperframes/cli
             test_shard: 4/4
             process_tests: true
 
@@ -468,7 +476,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          # Only the engine-cli lanes read an LFS file (engine's ffprobe test parses a producer HDR PNG).
+          # Only the engine and cli lanes read LFS files (producer HDR PNG and test fixtures).
           lfs: ${{ matrix.process_tests == true }}
 
       # -----------------------------------------------------------------
@@ -525,8 +533,8 @@ jobs:
       - name: Run Studio shard ${{ matrix.studio_shard }}
         if: matrix.studio_shard
         shell: pwsh
-        timeout-minutes: 16
-        run: bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --reporter=verbose
+        timeout-minutes: 20
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 16 -Command 'bun run --cwd packages/studio test -- --shard=${{ matrix.studio_shard }} --maxWorkers=2 --reporter=verbose'
 
       - name: Run ${{ matrix.lane }} package tests
         if: matrix.packages
@@ -540,17 +548,17 @@ jobs:
       - name: Verify waveform cache writes on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2'
 
       - name: Verify proxy verified input binding on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/windowsReadLock.test.ts src/helpers/proxyTranscoder.test.ts src/helpers/proxyTranscoder.heldFile.test.ts --maxWorkers=2'
 
       - name: Verify media src resolution on Windows
         if: matrix.once_checks
         shell: pwsh
-        run: bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/parsers test -- src/assetResolution.test.ts --maxWorkers=2'
 
       - name: Verify producer lint entry reads on Windows
         if: matrix.once_checks
@@ -573,13 +581,14 @@ jobs:
         run: node --test scripts/ci/run-with-deadline.test.mjs
 
       - name: Upload test step log
-        if: always() && matrix.packages
+        if: always() && (matrix.packages || matrix.studio_shard)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: test-step-log-${{ matrix.lane }}
           path: |
             ${{ runner.temp }}/deadline-step.log
             ${{ runner.temp }}/deadline-memory.log
+            ${{ runner.temp }}/deadline-cpu.log
           if-no-files-found: ignore
           retention-days: 7
 
